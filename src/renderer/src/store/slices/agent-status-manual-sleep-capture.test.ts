@@ -110,6 +110,52 @@ describe('manual sleep agent session capture', () => {
     expect(records['tab-1:stale']).toMatchObject({ state: 'working', updatedAt: NOW })
   })
 
+  // Why: the explicit workspace Sleep is the path #12075 adds for Hermes — a finished pane must
+  // keep its own exact hook session id as a passive record its own tab-open cold restore resumes.
+  it('captures finished Hermes panes sharing a worktree as tab-open-only records with distinct ids', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    const store = createTestStore()
+    seedTabs(store)
+    store.setState({
+      activeWorktreeId: 'wt-1',
+      agentStatusByPaneKey: {
+        'tab-1:hermes-a': makeAgentEntry({
+          paneKey: 'tab-1:hermes-a',
+          agentType: 'hermes',
+          state: 'done',
+          providerSession: { key: 'session_id', id: 'fixture-hermes-A' }
+        }),
+        'tab-1:hermes-b': makeAgentEntry({
+          paneKey: 'tab-1:hermes-b',
+          agentType: 'hermes',
+          state: 'done',
+          providerSession: { key: 'session_id', id: 'fixture-hermes-B' }
+        })
+      }
+    } as Partial<AppState>)
+
+    store.getState().setActiveWorktree(null)
+    await store.getState().shutdownWorktreeTerminals('wt-1', { keepIdentifiers: true })
+
+    const records = store.getState().sleepingAgentSessionsByPaneKey
+    expect(Object.keys(records).sort()).toEqual(['tab-1:hermes-a', 'tab-1:hermes-b'])
+    expect(records['tab-1:hermes-a']).toMatchObject({
+      agent: 'hermes',
+      origin: 'worktree-sleep',
+      state: 'done',
+      restoreOnTabOpenOnly: true,
+      providerSession: { key: 'session_id', id: 'fixture-hermes-A' }
+    })
+    expect(records['tab-1:hermes-b']).toMatchObject({
+      agent: 'hermes',
+      origin: 'worktree-sleep',
+      state: 'done',
+      restoreOnTabOpenOnly: true,
+      providerSession: { key: 'session_id', id: 'fixture-hermes-B' }
+    })
+  })
+
   it('marks finished panes for tab-open-only restore so a mobile wake cannot respawn them all', () => {
     vi.useFakeTimers()
     vi.setSystemTime(NOW)

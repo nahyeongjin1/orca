@@ -193,15 +193,33 @@ describe('createWebRuntimeSessionTerminal', () => {
     }
   )
 
-  it.each([
-    { gated: false, authority: false },
-    { gated: true, authority: true }
-  ])(
-    'routes a Kimi resume by capability (advertised=$gated) instead of the generic host-authority probe',
-    async ({ gated, authority }) => {
-      // Why: an old host answers the widened ensureAgentSession enum with invalid_argument, which
-      // runRemoteAgentSessionLaunch does not retry on — the per-agent probe is the only thing
-      // keeping a remote Kimi resume from dying instead of degrading to a legacy launch.
+  // Why: each agent added to RESUMABLE_TUI_AGENTS after host authority shipped carries its own
+  // capability; an old host answers the widened ensureAgentSession enum with invalid_argument,
+  // which runRemoteAgentSessionLaunch does not retry on — the per-agent probe is the only thing
+  // keeping a remote resume from dying instead of degrading to a legacy launch.
+  const capabilityGatedResumes = [
+    {
+      agent: 'kimi' as const,
+      capability: 'agent-session.kimi-resume.v1',
+      command: "kimi '--session' 'session_431324d7'",
+      providerSession: { key: 'session_id' as const, id: 'session_431324d7' }
+    },
+    {
+      agent: 'hermes' as const,
+      capability: 'agent-session.hermes-resume.v1',
+      command: "hermes --tui '--resume' 'hermes-session'",
+      providerSession: { key: 'session_id' as const, id: 'hermes-session' }
+    }
+  ]
+
+  it.each(
+    capabilityGatedResumes.flatMap((resume) => [
+      { ...resume, gated: false, authority: false },
+      { ...resume, gated: true, authority: true }
+    ])
+  )(
+    'routes a $agent resume by capability (advertised=$gated) instead of the generic host-authority probe',
+    async ({ agent, capability, command, providerSession, gated, authority }) => {
       const runtimeCall = vi.fn(async (request: { method: string }) => {
         if (request.method === 'status.get') {
           return {
@@ -212,10 +230,7 @@ describe('createWebRuntimeSessionTerminal', () => {
               graphStatus: 'ready',
               runtimeProtocolVersion: 3,
               minCompatibleRuntimeClientVersion: 2,
-              capabilities: [
-                'agent-session.host-authority.v1',
-                ...(gated ? ['agent-session.kimi-resume.v1'] : [])
-              ]
+              capabilities: ['agent-session.host-authority.v1', ...(gated ? [capability] : [])]
             }
           }
         }
@@ -225,10 +240,10 @@ describe('createWebRuntimeSessionTerminal', () => {
             ok: true,
             result: {
               terminal: {
-                handle: 'term-kimi',
+                handle: `term-${agent}`,
                 worktreeId: WORKTREE_ID,
-                tabId: 'host-tab-kimi',
-                paneKey: `host-tab-kimi:${FOCUS_LEAF_ID}`
+                tabId: `host-tab-${agent}`,
+                paneKey: `host-tab-${agent}:${FOCUS_LEAF_ID}`
               },
               disposition: 'created'
             }
@@ -238,7 +253,7 @@ describe('createWebRuntimeSessionTerminal', () => {
           return {
             id: 'legacy-create',
             ok: true,
-            result: { tab: { id: 'host-tab-kimi', leafId: FOCUS_LEAF_ID } }
+            result: { tab: { id: `host-tab-${agent}`, leafId: FOCUS_LEAF_ID } }
           }
         }
         return { id: 'list', ok: true, result: makeSnapshot() }
@@ -251,9 +266,9 @@ describe('createWebRuntimeSessionTerminal', () => {
         createWebRuntimeSessionTerminal({
           worktreeId: WORKTREE_ID,
           agentSessionKind: 'resume',
-          launchAgent: 'kimi',
-          command: "kimi '--session' 'session_431324d7'",
-          providerSession: { key: 'session_id', id: 'session_431324d7' }
+          launchAgent: agent,
+          command,
+          providerSession
         })
       ).resolves.toEqual({ status: 'created' })
 

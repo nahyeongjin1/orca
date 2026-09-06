@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { RESUMABLE_TUI_AGENTS } from '../../../shared/agent-session-resume'
 import {
+  AGENT_SESSION_HERMES_RESUME_RUNTIME_CAPABILITY,
   AGENT_SESSION_KIMI_RESUME_RUNTIME_CAPABILITY,
   AGENT_SESSION_OMP_RESUME_PATH_RUNTIME_CAPABILITY,
   RUNTIME_CAPABILITIES
@@ -11,6 +12,16 @@ describe('agentResumeHostAuthorityCapability', () => {
   it('gates Kimi resume behind its own capability', () => {
     expect(agentResumeHostAuthorityCapability('kimi')).toBe(
       AGENT_SESSION_KIMI_RESUME_RUNTIME_CAPABILITY
+    )
+  })
+
+  it('gates Hermes resume behind its own capability', () => {
+    // Why: hermes joined RESUMABLE_TUI_AGENTS after the Kimi gate shipped, so an older host
+    // rejects it from ensureAgentSession's enum with invalid_argument, which the launch
+    // fallback does not retry on. The literal pins the wire name a released host advertises.
+    expect(AGENT_SESSION_HERMES_RESUME_RUNTIME_CAPABILITY).toBe('agent-session.hermes-resume.v1')
+    expect(agentResumeHostAuthorityCapability('hermes')).toBe(
+      AGENT_SESSION_HERMES_RESUME_RUNTIME_CAPABILITY
     )
   })
 
@@ -28,6 +39,10 @@ describe('agentResumeHostAuthorityCapability', () => {
 
   it('advertises the Kimi resume capability from the host', () => {
     expect(RUNTIME_CAPABILITIES).toContain(AGENT_SESSION_KIMI_RESUME_RUNTIME_CAPABILITY)
+  })
+
+  it('advertises the Hermes resume capability from the host', () => {
+    expect(RUNTIME_CAPABILITIES).toContain('agent-session.hermes-resume.v1')
   })
 
   it('pins the gate for every resumable agent so a new member is a deliberate decision', () => {
@@ -51,7 +66,8 @@ describe('agentResumeHostAuthorityCapability', () => {
       'prime-agent': undefined,
       copilot: undefined,
       omp: AGENT_SESSION_OMP_RESUME_PATH_RUNTIME_CAPABILITY,
-      kimi: AGENT_SESSION_KIMI_RESUME_RUNTIME_CAPABILITY
+      kimi: AGENT_SESSION_KIMI_RESUME_RUNTIME_CAPABILITY,
+      hermes: AGENT_SESSION_HERMES_RESUME_RUNTIME_CAPABILITY
     })
   })
 })

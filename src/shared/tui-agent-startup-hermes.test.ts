@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildAgentStartupPlan } from './tui-agent-startup'
+import { buildAgentResumeStartupPlan, buildAgentStartupPlan } from './tui-agent-startup'
 import {
   unwrapPosixShellScript,
   unwrapPowerShellScript
@@ -226,5 +226,259 @@ describe('hermes startup plans', () => {
 
     expect(plan?.launchCommand).toBe('hermes --tui')
     expect(plan?.followupPrompt).toBeNull()
+  })
+})
+
+describe('hermes resume plans', () => {
+  const providerSession = { key: 'session_id' as const, id: 'fixture-hermes-A' }
+
+  it('resumes the exact session from the default TUI command and keeps the launch env', () => {
+    const plan = buildAgentResumeStartupPlan({
+      agent: 'hermes',
+      providerSession,
+      cmdOverrides: {},
+      agentEnv: { HERMES_HOME: '/tmp/hermes-fixture-home' },
+      platform: 'linux'
+    })
+
+    expect(plan?.launchCommand).toBe("hermes --tui '--resume' 'fixture-hermes-A'")
+    expect(plan?.env).toEqual({ HERMES_HOME: '/tmp/hermes-fixture-home' })
+    expect(plan?.expectedProcess).toBe('hermes')
+    expect(plan?.followupPrompt).toBeNull()
+  })
+
+  it('quotes the Hermes resume id for cmd.exe tabs', () => {
+    const plan = buildAgentResumeStartupPlan({
+      agent: 'hermes',
+      providerSession,
+      cmdOverrides: {},
+      platform: 'win32',
+      shell: 'cmd'
+    })
+
+    expect(plan?.launchCommand).toBe('hermes --tui "--resume" "fixture-hermes-A"')
+  })
+
+  it('captures launch args for resume even when the prompt rode on the startup query', () => {
+    // Why: the query launch splices `--model` after `chat` itself, so the resolved base command
+    // omits it; a cold `--resume` reuses the captured command verbatim and must not lose it.
+    const launch = buildAgentStartupPlan({
+      agent: 'hermes',
+      prompt: 'first turn',
+      cmdOverrides: {},
+      agentArgs: '--model test-model',
+      agentEnv: { HERMES_HOME: '/tmp/hermes-fixture-home' },
+      platform: 'linux'
+    })
+    expect(launch?.launchConfig).toEqual({
+      agentCommand: "hermes --tui '--model' 'test-model'",
+      agentArgs: '--model test-model',
+      agentEnv: { HERMES_HOME: '/tmp/hermes-fixture-home' }
+    })
+
+    const resume = buildAgentResumeStartupPlan({
+      agent: 'hermes',
+      providerSession,
+      cmdOverrides: {},
+      agentCommand: launch?.launchConfig.agentCommand,
+      agentArgs: launch?.launchConfig.agentArgs,
+      agentEnv: launch?.launchConfig.agentEnv,
+      platform: 'linux'
+    })
+    expect(resume?.launchCommand).toBe(
+      "hermes --tui '--model' 'test-model' '--resume' 'fixture-hermes-A'"
+    )
+    expect(resume?.launchCommand).not.toContain('--query')
+    expect(resume?.env).toEqual({ HERMES_HOME: '/tmp/hermes-fixture-home' })
+  })
+
+  it('never carries a configured stale query into the captured resume context', () => {
+    // Why: the prompted launch refuses the configured `--query` (Orca submits its own fresh prompt),
+    // so the captured context a cold `--resume` reuses — locally through agentCommand, on a remote
+    // host through agentArgs — must not resurrect it while keeping --model/--profile.
+    const launch = buildAgentStartupPlan({
+      agent: 'hermes',
+      prompt: 'fresh prompt',
+      cmdOverrides: {},
+      agentArgs: '--query stale-prompt --model test-model --profile chat',
+      agentEnv: { HERMES_HOME: '/tmp/hermes-fixture-home' },
+      platform: 'linux'
+    })
+    expect(unwrapPosixShellScript(launch?.launchCommand)).toContain(
+      "'chat' \"--query=${__orca_hermes_startup_query}\" '--model' 'test-model' '--profile' 'chat' '--tui'"
+    )
+    expect(launch?.launchConfig).toEqual({
+      agentCommand: "hermes --tui '--model' 'test-model' '--profile' 'chat'",
+      agentArgs: "'--model' 'test-model' '--profile' 'chat'",
+      agentEnv: { HERMES_HOME: '/tmp/hermes-fixture-home' }
+    })
+
+    const localResume = buildAgentResumeStartupPlan({
+      agent: 'hermes',
+      providerSession,
+      cmdOverrides: {},
+      agentCommand: launch?.launchConfig.agentCommand,
+      agentArgs: launch?.launchConfig.agentArgs,
+      agentEnv: launch?.launchConfig.agentEnv,
+      platform: 'linux'
+    })
+    // Why: a remote host rebuilds the resume from the record's agentArgs and its own override.
+    const hostResume = buildAgentResumeStartupPlan({
+      agent: 'hermes',
+      providerSession,
+      cmdOverrides: {},
+      agentArgs: launch?.launchConfig.agentArgs,
+      platform: 'linux'
+    })
+    for (const resume of [localResume, hostResume]) {
+      expect(resume?.launchCommand).toBe(
+        "hermes --tui '--model' 'test-model' '--profile' 'chat' '--resume' 'fixture-hermes-A'"
+      )
+      expect(resume?.launchCommand).not.toContain('stale-prompt')
+      expect(resume?.env?.ORCA_HERMES_STARTUP_QUERY).toBeUndefined()
+    }
+  })
+
+  it.each([
+    '--query stale-prompt',
+    '--query=stale-prompt',
+    '-q stale-prompt',
+    '-q=stale-prompt',
+    '-qstale-prompt',
+    '--cli',
+    '--tui'
+  ])('drops the Orca-owned configured token %j from the captured resume context', (owned) => {
+    const launch = buildAgentStartupPlan({
+      agent: 'hermes',
+      prompt: 'fresh prompt',
+      cmdOverrides: {},
+      agentArgs: `${owned} --model test-model`,
+      platform: 'linux'
+    })
+
+    expect(launch?.launchConfig.agentCommand).toBe("hermes --tui '--model' 'test-model'")
+    expect(launch?.launchConfig.agentArgs).toBe("'--model' 'test-model'")
+    const hostResume = buildAgentResumeStartupPlan({
+      agent: 'hermes',
+      providerSession,
+      cmdOverrides: {},
+      agentArgs: launch?.launchConfig.agentArgs,
+      platform: 'linux'
+    })
+    expect(hostResume?.launchCommand).toBe(
+      "hermes --tui '--model' 'test-model' '--resume' 'fixture-hermes-A'"
+    )
+  })
+
+  it('keeps a clean command override and its configured args byte-identical in the capture', () => {
+    const launch = buildAgentStartupPlan({
+      agent: 'hermes',
+      prompt: 'fresh prompt',
+      cmdOverrides: { hermes: 'HERMES_HOME=/tmp/test uv run hermes --tui' },
+      agentArgs: '--provider copilot chat --yolo',
+      platform: 'linux'
+    })
+
+    // Why: `chat` here is a subcommand the user configured, not an Orca-owned token — only
+    // query/mode tokens are removed, never a token by its spelling alone.
+    expect(launch?.launchConfig).toEqual({
+      agentCommand:
+        "HERMES_HOME=/tmp/test uv run hermes --tui '--provider' 'copilot' 'chat' '--yolo'",
+      agentArgs: '--provider copilot chat --yolo',
+      agentEnv: {}
+    })
+  })
+
+  it('rebuilds a command override that carries Orca-owned query and mode tokens', () => {
+    const launch = buildAgentStartupPlan({
+      agent: 'hermes',
+      prompt: 'fresh prompt',
+      cmdOverrides: { hermes: 'hermes --query override --cli' },
+      agentArgs: '--model test-model',
+      platform: 'linux'
+    })
+
+    expect(launch?.launchConfig.agentCommand).toBe("'hermes' '--tui' '--model' 'test-model'")
+    expect(launch?.launchConfig.agentArgs).toBe('--model test-model')
+    const resume = buildAgentResumeStartupPlan({
+      agent: 'hermes',
+      providerSession,
+      cmdOverrides: { hermes: 'hermes --query override --cli' },
+      agentCommand: launch?.launchConfig.agentCommand,
+      agentArgs: launch?.launchConfig.agentArgs,
+      platform: 'linux'
+    })
+    expect(resume?.launchCommand).toBe(
+      "'hermes' '--tui' '--model' 'test-model' '--resume' 'fixture-hermes-A'"
+    )
+    expect(resume?.launchCommand).not.toContain('override')
+    expect(resume?.launchCommand).not.toContain('--cli')
+  })
+
+  it('quotes the sanitized resume context for cmd.exe tabs', () => {
+    const launch = buildAgentStartupPlan({
+      agent: 'hermes',
+      prompt: 'fresh prompt',
+      cmdOverrides: {},
+      agentArgs: '-q=stale-prompt --model test-model',
+      platform: 'win32',
+      shell: 'cmd'
+    })
+
+    expect(launch?.launchConfig.agentCommand).toBe('hermes --tui "--model" "test-model"')
+    expect(launch?.launchConfig.agentArgs).toBe('"--model" "test-model"')
+    const resume = buildAgentResumeStartupPlan({
+      agent: 'hermes',
+      providerSession,
+      cmdOverrides: {},
+      agentCommand: launch?.launchConfig.agentCommand,
+      agentArgs: launch?.launchConfig.agentArgs,
+      platform: 'win32',
+      shell: 'cmd'
+    })
+    expect(resume?.launchCommand).toBe(
+      'hermes --tui "--model" "test-model" "--resume" "fixture-hermes-A"'
+    )
+  })
+
+  it('fails closed instead of capturing a resume context from untokenizable args', () => {
+    expect(
+      buildAgentStartupPlan({
+        agent: 'hermes',
+        prompt: 'fresh prompt',
+        cmdOverrides: {},
+        agentArgs: "--model 'unterminated",
+        platform: 'linux'
+      })
+    ).toBeNull()
+  })
+
+  it('leaves promptless Hermes launches and other agents untouched', () => {
+    const promptless = buildAgentStartupPlan({
+      agent: 'hermes',
+      prompt: '',
+      cmdOverrides: {},
+      agentArgs: '--cli --model test-model',
+      platform: 'linux',
+      allowEmptyPromptLaunch: true
+    })
+    // Why: without a prompt Orca runs the configured args verbatim, so the capture mirrors that launch.
+    expect(promptless?.launchCommand).toBe("hermes --tui '--cli' '--model' 'test-model'")
+    expect(promptless?.launchConfig.agentCommand).toBe(
+      "hermes --tui '--cli' '--model' 'test-model'"
+    )
+
+    const codex = buildAgentStartupPlan({
+      agent: 'codex',
+      prompt: 'fresh prompt',
+      cmdOverrides: {},
+      agentArgs: '--query stale-prompt',
+      platform: 'linux'
+    })
+    expect(codex?.launchConfig).toEqual({
+      agentCommand: "codex '--query' 'stale-prompt'",
+      agentArgs: '--query stale-prompt',
+      agentEnv: {}
+    })
   })
 })

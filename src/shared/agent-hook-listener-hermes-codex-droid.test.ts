@@ -6,6 +6,7 @@ import {
 import { normalizeHookPayload } from './agent-hook-listener'
 import { clearGrokSessionPathLookupCacheForTests } from './grok-session-paths'
 import { PANE_KEY } from './agent-hook-listener-test-harness'
+import { makePaneKey } from './stable-pane-id'
 
 describe('shared agent-hook-listener', () => {
   let state: HookListenerState
@@ -296,4 +297,76 @@ describe('shared agent-hook-listener', () => {
     expect(done?.payload.prompt).toBe('summarize')
     expect(done?.payload.lastAssistantMessage).toBe('Hermes is wired up.')
   })
+
+  it('keeps distinct exact Hermes session ids for two panes sharing a cwd', () => {
+    // Why: Hermes sessions are not cwd-scoped, so two panes in one worktree must resume by
+    // their own hook-reported id — never by the CLI's latest/continue shortcut.
+    const secondPane = makePaneKey('tab-2', '22222222-2222-4222-8222-222222222222')
+    const cwd = '/fixture/same-cwd'
+    const first = normalizeHookPayload(
+      state,
+      'hermes',
+      {
+        paneKey: PANE_KEY,
+        payload: {
+          hook_event_name: 'pre_llm_call',
+          session_id: 'fixture-hermes-A',
+          cwd,
+          user_message: 'first pane'
+        }
+      },
+      'production'
+    )
+    const second = normalizeHookPayload(
+      state,
+      'hermes',
+      {
+        paneKey: secondPane,
+        payload: {
+          hook_event_name: 'pre_llm_call',
+          session_id: 'fixture-hermes-B',
+          cwd,
+          user_message: 'second pane'
+        }
+      },
+      'production'
+    )
+
+    expect(first?.providerSession).toEqual({ key: 'session_id', id: 'fixture-hermes-A' })
+    expect(second?.providerSession).toEqual({ key: 'session_id', id: 'fixture-hermes-B' })
+    expect(first?.providerSession?.id).not.toBe(second?.providerSession?.id)
+  })
+
+  it('carries the Hermes session id on the finishing event without a fake turn', () => {
+    const done = normalizeHookPayload(
+      state,
+      'hermes',
+      {
+        paneKey: PANE_KEY,
+        payload: { hook_event_name: 'on_session_end', session_id: 'fixture-hermes-A' }
+      },
+      'production'
+    )
+
+    expect(done?.payload.state).toBe('done')
+    expect(done?.providerSession).toEqual({ key: 'session_id', id: 'fixture-hermes-A' })
+  })
+
+  it.each([['--last'], ['-r'], ['bad\nid'], [' '], ['x'.repeat(513)]])(
+    'drops an unsafe Hermes session id %j instead of a resume handle',
+    (session_id) => {
+      const event = normalizeHookPayload(
+        state,
+        'hermes',
+        {
+          paneKey: PANE_KEY,
+          payload: { hook_event_name: 'pre_llm_call', session_id, user_message: 'unsafe' }
+        },
+        'production'
+      )
+
+      expect(event?.payload.state).toBe('working')
+      expect(event?.providerSession).toBeUndefined()
+    }
+  )
 })

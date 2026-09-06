@@ -159,7 +159,12 @@ describe('tui agent startup plans', () => {
 
     expect(plan?.launchCommand).not.toContain(prompt)
     expect(plan?.followupPrompt).toBeNull()
-    expect(plan?.launchConfig.agentCommand).toBe('hermes --tui')
+    // Why: the capture keeps the user's args for a later `--resume` but never the query wrapper.
+    expect(plan?.launchConfig.agentCommand).toBe(
+      testCase.shell === 'cmd' ? 'hermes --tui "--yolo"' : "hermes --tui '--yolo'"
+    )
+    expect(plan?.launchConfig.agentCommand).not.toContain('chat')
+    expect(plan?.launchConfig.agentCommand).not.toContain('--query')
     expect(plan?.env?.ORCA_HERMES_STARTUP_QUERY).toBe(prompt)
     const script =
       testCase.shell === 'posix'

@@ -10,7 +10,7 @@ import {
 import { TUI_AGENT_CONFIG } from './tui-agent-config'
 import type { StartupCommandDelivery } from './codex-startup-delivery'
 import { buildSleepingAgentLaunchConfig } from './sleeping-agent-launch-config'
-import { planHermesStartupQuery } from './hermes-startup-query'
+import { planHermesResumeLaunchContext, planHermesStartupQuery } from './hermes-startup-query'
 import { inlineAgentDraftFitsPlatform } from './agent-draft-platform-limit'
 import type { TuiAgent } from './tui-agent'
 import type { SessionOptionValue } from './native-chat-session-options'
@@ -70,11 +70,26 @@ export function buildAgentStartupPlan(args: {
   if (!baseCommand.ok) {
     return null
   }
+  // Why: the Hermes query launch refuses the configured `--query`/`-q…`/`--cli` and splices the
+  // remaining user args after `chat` itself, so the base command above omits them — but a cold
+  // `--resume` reuses the captured context verbatim. Capture it with the same token policy so
+  // `--model`/`--profile` survive while a stale configured query can never be re-submitted.
+  const resumeContext = usesQuery
+    ? planHermesResumeLaunchContext({
+        baseCommand: baseCommand.commandWithoutSessionOptions,
+        agentArgs: args.agentArgs,
+        shell
+      })
+    : null
+  if (usesQuery && !resumeContext) {
+    return null
+  }
   const launchConfig = buildSleepingAgentLaunchConfig({
     ...args,
+    ...(resumeContext ? { agentArgs: resumeContext.agentArgs } : {}),
     // Why: picker flags are a one-time launch choice; a resumed provider
     // session restores its own state and must retain only explicit user args.
-    agentCommand: baseCommand.commandWithoutSessionOptions
+    agentCommand: resumeContext?.agentCommand ?? baseCommand.commandWithoutSessionOptions
   })
 
   if (!trimmedPrompt) {

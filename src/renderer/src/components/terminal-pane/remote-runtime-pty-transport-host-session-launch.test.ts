@@ -348,88 +348,107 @@ describe('createRemoteRuntimePtyTransport', () => {
     )
   })
 
-  it('degrades a Kimi resume to a legacy launch when the host predates the resume capability', async () => {
-    const { createRemoteRuntimePtyTransport } = await import('./remote-runtime-pty-transport')
-    const transport = createRemoteRuntimePtyTransport('env-1', {
-      worktreeId: 'repo1::/remote/wt',
+  // Why: agents added to RESUMABLE_TUI_AGENTS after host authority shipped each carry their own
+  // capability, because an old host answers the widened ensureAgentSession enum with
+  // invalid_argument — not a fallback code. Only the per-agent probe keeps the pane alive.
+  const capabilityGatedResumes = [
+    {
+      agent: 'kimi' as const,
+      capability: 'agent-session.kimi-resume.v1',
       command: "kimi '--session' 'session_431324d7'",
-      launchAgent: 'kimi',
-      resumeProviderSession: { key: 'session_id', id: 'session_431324d7' },
-      tabId: 'tab-1',
-      leafId: '11111111-1111-4111-8111-111111111111'
-    })
+      providerSession: { key: 'session_id' as const, id: 'session_431324d7' }
+    },
+    {
+      agent: 'hermes' as const,
+      capability: 'agent-session.hermes-resume.v1',
+      command: "hermes --tui '--resume' 'hermes-session'",
+      providerSession: { key: 'session_id' as const, id: 'hermes-session' }
+    }
+  ]
 
-    await transport.connect({ url: '', callbacks: {} })
-
-    // Why: the beforeEach host advertises host-authority.v1 but not the Kimi gate, and it answers
-    // the widened ensureAgentSession enum with invalid_argument — not a fallback code. Only the
-    // per-agent probe keeps the pane alive.
-    expect(runtimeCall).not.toHaveBeenCalledWith(
-      expect.objectContaining({ method: 'terminal.ensureAgentSession' })
-    )
-    expect(runtimeCall).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: 'terminal.create',
-        params: expect.objectContaining({ command: "kimi '--session' 'session_431324d7'" })
+  it.each(capabilityGatedResumes)(
+    'degrades a $agent resume to a legacy launch when the host predates the resume capability',
+    async ({ agent, command, providerSession }) => {
+      const { createRemoteRuntimePtyTransport } = await import('./remote-runtime-pty-transport')
+      const transport = createRemoteRuntimePtyTransport('env-1', {
+        worktreeId: 'repo1::/remote/wt',
+        command,
+        launchAgent: agent,
+        resumeProviderSession: providerSession,
+        tabId: 'tab-1',
+        leafId: '11111111-1111-4111-8111-111111111111'
       })
-    )
-  })
 
-  it('claims the Kimi provider session on a host that advertises the resume capability', async () => {
-    runtimeCall.mockImplementation(async (args: { method?: string }) =>
-      args.method === 'status.get'
-        ? {
-            id: 'rpc-status',
-            ok: true,
-            result: {
-              runtimeProtocolVersion: 3,
-              minCompatibleRuntimeClientVersion: 2,
-              capabilities: ['agent-session.host-authority.v1', 'agent-session.kimi-resume.v1']
-            },
-            _meta: { runtimeId: 'runtime-remote' }
-          }
-        : {
-            id: 'rpc-create',
-            ok: true,
-            result: {
-              terminal: {
-                handle: 'term-remote',
-                worktreeId: 'repo1::/remote/wt',
-                title: null,
-                surface: 'background'
-              }
-            },
-            _meta: { runtimeId: 'runtime-remote' }
-          }
-    )
-    const { createRemoteRuntimePtyTransport } = await import('./remote-runtime-pty-transport')
-    const transport = createRemoteRuntimePtyTransport('env-1', {
-      worktreeId: 'repo1::/remote/wt',
-      command: "kimi '--session' 'session_431324d7'",
-      launchAgent: 'kimi',
-      resumeProviderSession: { key: 'session_id', id: 'session_431324d7' },
-      tabId: 'tab-1',
-      leafId: '11111111-1111-4111-8111-111111111111'
-    })
+      await transport.connect({ url: '', callbacks: {} })
 
-    await transport.connect({ url: '', callbacks: {} })
-
-    expect(runtimeCall).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: 'terminal.ensureAgentSession',
-        params: expect.objectContaining({
-          agent: 'kimi',
-          providerSession: { key: 'session_id', id: 'session_431324d7' }
+      // Why: the beforeEach host advertises host-authority.v1 but not the agent's own gate.
+      expect(runtimeCall).not.toHaveBeenCalledWith(
+        expect.objectContaining({ method: 'terminal.ensureAgentSession' })
+      )
+      expect(runtimeCall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: 'terminal.create',
+          params: expect.objectContaining({ command })
         })
+      )
+    }
+  )
+
+  it.each(capabilityGatedResumes)(
+    'claims the $agent provider session on a host that advertises the resume capability',
+    async ({ agent, capability, command, providerSession }) => {
+      runtimeCall.mockImplementation(async (args: { method?: string }) =>
+        args.method === 'status.get'
+          ? {
+              id: 'rpc-status',
+              ok: true,
+              result: {
+                runtimeProtocolVersion: 3,
+                minCompatibleRuntimeClientVersion: 2,
+                capabilities: ['agent-session.host-authority.v1', capability]
+              },
+              _meta: { runtimeId: 'runtime-remote' }
+            }
+          : {
+              id: 'rpc-create',
+              ok: true,
+              result: {
+                terminal: {
+                  handle: 'term-remote',
+                  worktreeId: 'repo1::/remote/wt',
+                  title: null,
+                  surface: 'background'
+                }
+              },
+              _meta: { runtimeId: 'runtime-remote' }
+            }
+      )
+      const { createRemoteRuntimePtyTransport } = await import('./remote-runtime-pty-transport')
+      const transport = createRemoteRuntimePtyTransport('env-1', {
+        worktreeId: 'repo1::/remote/wt',
+        command,
+        launchAgent: agent,
+        resumeProviderSession: providerSession,
+        tabId: 'tab-1',
+        leafId: '11111111-1111-4111-8111-111111111111'
       })
-    )
-    expect(runtimeCall).not.toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: 'terminal.create',
-        params: expect.objectContaining({ command: expect.any(String) })
-      })
-    )
-  })
+
+      await transport.connect({ url: '', callbacks: {} })
+
+      expect(runtimeCall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: 'terminal.ensureAgentSession',
+          params: expect.objectContaining({ agent, providerSession })
+        })
+      )
+      expect(runtimeCall).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: 'terminal.create',
+          params: expect.objectContaining({ command: expect.any(String) })
+        })
+      )
+    }
+  )
 
   it('treats an explicitly killed remote session as normal retirement', async () => {
     runtimeCall.mockImplementation(async (args: { method?: string }) =>

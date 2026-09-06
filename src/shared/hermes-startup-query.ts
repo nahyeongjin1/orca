@@ -2,6 +2,7 @@ import { encodePowerShellCommand } from './powershell-command-encoding'
 import {
   buildShellCommandFromArgv,
   isPosixStartupShell,
+  planAgentCliArgsSuffix,
   quoteStartupArg,
   tokenizeStartupCommand,
   type AgentStartupShell
@@ -87,11 +88,14 @@ function stripOrcaOwnedHermesArgs(args: readonly string[]): string[] {
   return normalized
 }
 
-function normalizeHermesArgv(
+type HermesInvocation = { commandPrefix: string[]; baseArgs: string[] }
+
+/** Splits a tokenized Hermes command into the wrapper/executable prefix (`env`-led when it carries
+ * NAME=value assignments) and the arguments after the executable; null when no executable is found. */
+function splitHermesInvocation(
   baseArgv: string[],
-  configuredArgv: string[],
   shell: AgentStartupShell
-): string[] | null {
+): HermesInvocation | null {
   const executableCandidates: number[] = []
   for (let index = 0; index < baseArgv.length; index += 1) {
     if (isHermesExecutableToken(baseArgv[index])) {
@@ -120,7 +124,19 @@ function normalizeHermesArgv(
     }
     commandPrefix = ['env', ...commandPrefix]
   }
-  const baseArgs = baseArgv.slice(executableIndex + 1)
+  return { commandPrefix, baseArgs: baseArgv.slice(executableIndex + 1) }
+}
+
+function normalizeHermesArgv(
+  baseArgv: string[],
+  configuredArgv: string[],
+  shell: AgentStartupShell
+): string[] | null {
+  const invocation = splitHermesInvocation(baseArgv, shell)
+  if (!invocation) {
+    return null
+  }
+  const { commandPrefix, baseArgs } = invocation
   const chatIndex = findChatSubcommand(baseArgs)
   const baseArgsWithoutChat =
     chatIndex === -1 ? baseArgs : baseArgs.filter((_, index) => index !== chatIndex)
@@ -137,6 +153,54 @@ function normalizeHermesArgv(
     ...stripOrcaOwnedHermesArgs(configuredArgsWithoutChat),
     '--tui'
   ]
+}
+
+export type HermesResumeLaunchContext = { agentCommand: string; agentArgs: string }
+
+/** The launch context a cold `--resume` may reuse after a prompted Hermes launch. That launch refuses
+ * the configured `--query`/`-q…`/`--cli` and owns `--tui`, so replaying them at resume would submit a
+ * stale prompt into the exact session the user slept. Both consumed fields get the same token policy —
+ * `agentCommand` for the pane's own cold restore, `agentArgs` for a remote host that rebuilds the
+ * command from the record — while model/profile/wrapper tokens survive. Fails closed like the query
+ * launch when the command cannot be tokenized or names no Hermes executable. */
+export function planHermesResumeLaunchContext(args: {
+  baseCommand: string
+  agentArgs?: string | null
+  shell: AgentStartupShell
+}): HermesResumeLaunchContext | null {
+  const baseArgv = tokenizeCommand(args.baseCommand, args.shell)
+  const configuredArgv = args.agentArgs?.trim() ? tokenizeCommand(args.agentArgs, args.shell) : []
+  if (!baseArgv || !configuredArgv) {
+    return null
+  }
+  const invocation = splitHermesInvocation(baseArgv, args.shell)
+  if (!invocation) {
+    return null
+  }
+  const strippedBaseArgs = stripOrcaOwnedHermesArgs(invocation.baseArgs)
+  // Why: `--tui` is the mode the prompted launch ran in, so a base that carries nothing else Orca owns
+  // stays byte-identical to what a promptless launch types; only a dirty base is rebuilt.
+  const baseIsClean =
+    strippedBaseArgs.length === invocation.baseArgs.filter((token) => token !== '--tui').length
+  const baseCommand = baseIsClean
+    ? args.baseCommand
+    : buildShellCommandFromArgv(
+        [...invocation.commandPrefix, ...strippedBaseArgs, '--tui'],
+        args.shell
+      )
+  const strippedConfiguredArgv = stripOrcaOwnedHermesArgs(configuredArgv)
+  const agentArgs =
+    strippedConfiguredArgv.length === configuredArgv.length
+      ? (args.agentArgs ?? '')
+      : strippedConfiguredArgv.map((token) => quoteStartupArg(token, args.shell)).join(' ')
+  const suffix = planAgentCliArgsSuffix(agentArgs, args.shell)
+  if (!suffix.ok) {
+    return null
+  }
+  return {
+    agentCommand: suffix.suffix ? `${baseCommand} ${suffix.suffix}` : baseCommand,
+    agentArgs
+  }
 }
 
 function buildQueryCommand(argv: string[], shell: AgentStartupShell): string {
